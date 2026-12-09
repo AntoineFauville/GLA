@@ -4,12 +4,12 @@ const fs = require("fs"), path = require("path"), vm = require("vm");
 const root = path.resolve(__dirname, "..");
 const ctx = {};
 vm.createContext(ctx);
-for (const f of ["js/i18n.js", "js/alphabet.js", "js/course/course-1.js", "js/course/course-2.js", "js/course/course-3.js", "js/course/course-4.js", "js/reader-data.js"]) {
+for (const f of ["js/i18n.js", "js/alphabet.js", "js/course/course-1.js", "js/course/course-2.js", "js/course/course-3.js", "js/course/course-4.js", "js/reader-data.js", "js/phrases-data.js"]) {
   // const/let at top level don't attach to the context, so expose them explicitly
   vm.runInContext(fs.readFileSync(path.join(root, f), "utf8") + "\n;this.__x = { ...(this.__x||{}), " +
-    ({ "js/i18n.js": "I18N", "js/alphabet.js": "ALPHABET", "js/reader-data.js": "READER, GLOSS" }[f] || "COURSE") + " };", ctx, { filename: f });
+    ({ "js/i18n.js": "I18N", "js/alphabet.js": "ALPHABET", "js/reader-data.js": "READER, GLOSS", "js/phrases-data.js": "PHRASES" }[f] || "COURSE") + " };", ctx, { filename: f });
 }
-const { I18N, ALPHABET, COURSE, READER, GLOSS } = ctx.__x;
+const { I18N, ALPHABET, COURSE, READER, GLOSS, PHRASES } = ctx.__x;
 const problems = [];
 const bad = (m) => problems.push(m);
 const kaOk = (s) => /^[ა-ჿ\s?!.,:;„“"—\-()]+$/.test(s);
@@ -70,6 +70,13 @@ for (const r of READER) {
 }
 if (missing.size) bad(`reader: ${missing.size} words without a meaning: ${[...missing].join(" ")}`);
 
+let phr = 0;
+for (const l of PHRASES.split("\n").map((x) => x.trim()).filter(Boolean)) {
+  const p = (l.startsWith("##") ? l.slice(2) : l).split("|").map((x) => x.trim());
+  if (p.length !== 3 || p.some((x) => !x)) bad(`phrases: needs 3 fields: ${l}`);
+  else if (!l.startsWith("##")) { phr++; if (!kaOk(p[0].replace("...", ""))) bad(`phrases: odd Georgian "${p[0]}"`); }
+}
+console.log(`Phrasebook: ${phr} phrases`);
 console.log(`Course: ${COURSE.length + 1} units (incl. alphabet), ${lessons + 4} lessons, ${words} words, ${sents} sentences`);
 console.log(`Reader: ${READER.length} texts, ${tokens} words, ${gloss.size} glossed forms`);
 console.log(`Alphabet: ${ALPHABET.length} letters`);

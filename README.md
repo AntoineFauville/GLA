@@ -7,6 +7,10 @@ A small set of Georgian-learning apps in plain HTML/CSS/JS. There's no build ste
 - **🎓 Kartulingo**: the Duolingo-style course. It has 40 units and about 120 lessons, with ~600 words and ~270 sentences. Exercises cover new-word cards, multiple choice, matching, typing, spelling with letter tiles, building sentences in both directions, and reading words.
 - **📖 Reader**: short graded texts in the spirit of *Deda Ena*, the 1876 Georgian primer. Tap a word for its transliteration and meaning, and toggle transliteration or translation for the whole text. The texts are original, written for this app.
 
+- **🧳 Travel / Voyage**: a cheat sheet of 88 phrases for a trip to Georgia (needs, restaurant, shopping, directions, hotel, emergencies, numbers). Each phrase shows the meaning, the Georgian, and a pronunciation written for English or French readers. Tap a phrase to show it full-screen to a local, and there's a Print button for a paper copy. Phrases are in `js/phrases-data.js`.
+
+Theme: ☀️ Light, 🌙 Dark or Auto, from the app menu or Settings.
+
 🔥 = day streak (days in a row with at least one lesson), ⚡ = total XP.
 
 ## Use it

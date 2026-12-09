@@ -32,6 +32,7 @@
     lang: (navigator.language || "").toLowerCase().startsWith("fr") ? "fr" : "en",
     app: "course", done: {}, xp: 0, streak: 0, lastDay: null, dayXp: 0, dayXpDate: null, goal: 30,
     showTr: true, unlockAll: false, words: {}, letters: null, lettersTab: "game", read: {}, readerTr: false, readerTrans: false,
+    theme: "auto",
   };
   let S = load();
   function load() {
@@ -201,6 +202,7 @@
     { id: "letters", icon: "🔤", name: "appLetters", desc: "appLettersDesc" },
     { id: "course", icon: "🎓", name: "appCourse", desc: "appCourseDesc" },
     { id: "reader", icon: "📖", name: "appReader", desc: "appReaderDesc" },
+    { id: "phrases", icon: "🧳", name: "appPhrases", desc: "appPhrasesDesc" },
   ];
   let currentView = null;
   function render(view, ...args) {
@@ -210,7 +212,21 @@
     currentView = () => view(...args);
     view(...args);
   }
-  const appHome = () => (S.app === "letters" ? LettersApp : S.app === "reader" ? ReaderList : CourseHome);
+  const appHome = () => (S.app === "letters" ? LettersApp : S.app === "reader" ? ReaderList : S.app === "phrases" ? Phrasebook : CourseHome);
+
+  // Theme: "auto" follows the device, or force "light" / "dark".
+  const darkMq = window.matchMedia ? matchMedia("(prefers-color-scheme: dark)") : null;
+  function applyTheme() {
+    const th = S.theme || "auto";
+    const dark = th === "dark" || (th === "auto" && darkMq && darkMq.matches);
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", dark ? "#141719" : "#1f8a5b");
+  }
+  function setTheme(th) { S.theme = th; save(); applyTheme(); }
+  if (darkMq && darkMq.addEventListener) darkMq.addEventListener("change", applyTheme);
+  const themeSeg = () => `<span class="seg">${[["light", "☀️"], ["dark", "🌙"], ["auto", "Auto"]].map(([k, ic]) =>
+    `<button data-theme-set="${k}" class="${(S.theme || "auto") === k ? "on" : ""}" title="${esc(t("theme_" + k))}">${ic}${k === "auto" ? "" : " " + esc(t("theme_" + k))}</button>`).join("")}</span>`;
   const goHome = () => render(appHome());
 
   function header() {
@@ -242,12 +258,14 @@
         <div class="menu-lang"><span>${esc(t("language"))}</span>
           <span class="seg">${["en", "fr"].map((l) => `<button data-lang="${l}" class="${S.lang === l ? "on" : ""}">${l === "en" ? "🇬🇧 English" : "🇫🇷 Français"}</button>`).join("")}</span>
         </div>
+        <div class="menu-lang"><span>${esc(t("theme"))}</span>${themeSeg()}</div>
       </div>`;
     document.body.appendChild(back);
     back.onclick = (e) => {
-      const a = e.target.closest("[data-app]"), l = e.target.closest("[data-lang]");
+      const a = e.target.closest("[data-app]"), l = e.target.closest("[data-lang]"), th = e.target.closest("[data-theme-set]");
       if (a) { S.app = a.dataset.app; save(); back.remove(); return goHome(); }
       if (l) { S.lang = l.dataset.lang; save(); back.remove(); return currentView && currentView(); }
+      if (th) { setTheme(th.dataset.themeSet); back.querySelectorAll("[data-theme-set]").forEach((b) => b.classList.toggle("on", b === th)); return; }
       if (e.target === back) back.remove();
     };
   }
@@ -286,6 +304,7 @@
       <main class="sheet">
         <div class="settings-row"><span>${esc(t("language"))}</span>
           <span class="seg">${["en", "fr"].map((l) => `<button data-lang="${l}" class="${S.lang === l ? "on" : ""}">${l === "en" ? "🇬🇧 EN" : "🇫🇷 FR"}</button>`).join("")}</span></div>
+        <div class="settings-row"><span>${esc(t("theme"))}</span>${themeSeg()}</div>
         <div class="settings-row"><span>${esc(t("showTranslit"))} <span class="muted">(gamarjoba)</span></span><button class="switch ${S.showTr ? "on" : ""}" data-toggle="showTr"></button></div>
         <div class="settings-row"><span>${esc(t("unlockAll"))}</span><button class="switch ${S.unlockAll ? "on" : ""}" data-toggle="unlockAll"></button></div>
         <div class="settings-row"><span>${esc(t("dailyGoal"))}</span>
@@ -299,6 +318,8 @@
       if (e.target.closest("[data-back]")) return goHome();
       const l = e.target.closest("[data-lang]");
       if (l) { S.lang = l.dataset.lang; save(); return Settings(); }
+      const th = e.target.closest("[data-theme-set]");
+      if (th) { setTheme(th.dataset.themeSet); return Settings(); }
       const tg = e.target.closest("[data-toggle]");
       if (tg) { S[tg.dataset.toggle] = !S[tg.dataset.toggle]; save(); return Settings(); }
       const g = e.target.closest("[data-goal]");
@@ -307,7 +328,7 @@
       if (!a) return;
       if (a.dataset.act === "logout") { localStorage.removeItem(AUTH_KEY); render(Login); }
       if (a.dataset.act === "reset" && confirm(t("resetConfirm"))) {
-        S = Object.assign({}, defaults, { goal: S.goal, showTr: S.showTr, lang: S.lang, app: S.app });
+        S = Object.assign({}, defaults, { goal: S.goal, showTr: S.showTr, lang: S.lang, app: S.app, theme: S.theme });
         save(); toast(esc(t("resetDone"))); goHome();
       }
     };
@@ -956,13 +977,14 @@
       q.querySelectorAll(".choice").forEach((b) => { b.disabled = true; if (b.dataset.k === target) b.classList.add("ok"); else if (b === btn) b.classList.add("bad"); });
       speak(target);
       g.answered++;
-      let newLetter = null;
+      let newLetter = null, justMastered = false;
       if (ok) {
         g.correct++;
         if (!g.mastered.includes(target)) {
           g.score[target] = (g.score[target] || 0) + 1;
           if (g.score[target] >= 2) {
             g.mastered.push(target);
+            justMastered = true;
             addXp(2);
             const sx = $app.querySelector(".stat.xp"), ss = $app.querySelector(".stat.streak");
             if (sx) sx.textContent = "⚡ " + S.xp;
@@ -973,16 +995,30 @@
         }
       } else if (!g.mastered.includes(target)) g.score[target] = 0;
       save();
-      drawBoard(main);
-      const cell = main.querySelector(`.bcell[data-l="${target}"]`);
-      if (cell) { cell.classList.add(ok ? "pop" : "shake"); }
-      if (g.mastered.length >= 33 && !g.won) { setTimeout(() => LetterWin(main), 900); return; }
-      if (newLetter) toast(esc(t("newInPlay", { l: "" })) + `<span class="ka" style="font-size:22px">${newLetter}</span> = <b>${esc(LETTER[newLetter].tr)}</b>`, 2600);
+      const land = () => {
+        drawBoard(main);
+        const cell = main.querySelector(`.bcell[data-l="${target}"]`);
+        if (cell) cell.classList.add(ok ? (justMastered ? "flash" : "pop") : "shake");
+        if (newLetter) {
+          const nc = main.querySelector(`.bcell[data-l="${newLetter}"]`);
+          if (nc) nc.classList.add("arrive");
+          toast(esc(t("newInPlay", { l: "" })) + `<span class="ka" style="font-size:22px">${newLetter}</span> = <b>${esc(LETTER[newLetter].tr)}</b>`, 2600);
+        }
+      };
       const fb = q.querySelector(".lq-fb");
       if (ok) {
         fb.innerHTML = `<div class="lq-ok">✓ <span class="ka">${L0.ka}</span> = ${esc(L0.tr)}</div>`;
-        setTimeout(() => { if (main.isConnected && q.contains(fb)) letterQuestion(main); }, 750);
+        // The letter flies from the card up to its square on the board, then the next question comes.
+        const src = dir === "toSound" ? q.querySelector(".lq-prompt .ka") : btn.querySelector(".ka");
+        const dst = main.querySelector(`.bcell[data-l="${target}"]`);
+        flyLetter(target, src, dst).then(() => {
+          if (!main.isConnected) return;
+          land();
+          if (g.mastered.length >= 33 && !g.won) return setTimeout(() => LetterWin(main), 700);
+          setTimeout(() => { if (main.isConnected && q.contains(fb)) letterQuestion(main); }, justMastered ? 450 : 200);
+        });
       } else {
+        land();
         fb.innerHTML = `<div class="lq-bad"><span class="ka">${L0.ka}</span> = <b>${esc(L0.tr)}</b> · ${esc(loc(L0))}</div><button class="btn red" data-next>${esc(t("next"))}</button>`;
         const nb = fb.querySelector("[data-next]");
         nb.onclick = () => letterQuestion(main);
@@ -995,6 +1031,29 @@
       if (!answered && n >= 1 && n <= 4) answer(q.querySelectorAll(".choice")[n - 1]);
       else if (answered && ev.key === "Enter") { const nb = q.querySelector("[data-next]"); if (nb) { ev.preventDefault(); nb.click(); } }
     };
+  }
+
+  // Animate a copy of the letter from `src` to the board square `dst`. Resolves when it lands.
+  function flyLetter(ka, src, dst) {
+    if (!src || !dst || !document.body.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return new Promise((r) => setTimeout(r, 350));
+    const a = src.getBoundingClientRect(), b = dst.getBoundingClientRect();
+    const fromSize = parseFloat(getComputedStyle(src).fontSize), toSize = parseFloat(getComputedStyle(dst).fontSize) || 17;
+    const el = document.createElement("div");
+    el.className = "flyer ka";
+    el.textContent = ka;
+    el.style.fontSize = fromSize + "px";
+    document.body.appendChild(el);
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const x0 = a.left + a.width / 2 - w / 2, y0 = a.top + a.height / 2 - h / 2;
+    const x1 = b.left + b.width / 2 - w / 2, y1 = b.top + b.height / 2 - h / 2;
+    const s = toSize / fromSize;
+    src.style.visibility = "hidden";
+    const anim = el.animate([
+      { transform: `translate(${x0}px, ${y0}px) scale(1)`, offset: 0 },
+      { transform: `translate(${x0}px, ${y0 - 18}px) scale(1.15)`, offset: 0.18 },
+      { transform: `translate(${x1}px, ${y1}px) scale(${s})`, offset: 1 },
+    ], { duration: 620, easing: "cubic-bezier(.45,0,.25,1)", fill: "forwards" });
+    return anim.finished.catch(() => {}).then(() => el.remove());
   }
 
   function LetterWin(main) {
@@ -1100,7 +1159,137 @@
     document.onkeydown = (ev) => { if (ev.key === "Escape") { if (!sheet.hidden) sheet.hidden = true; else render(ReaderList); } };
   }
 
+  // ================================================================ PHRASEBOOK app
+  const PHRASE_CATS = [];
+  for (const raw of PHRASES.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("##")) {
+      const [icon, en, fr] = line.slice(2).split("|").map(trim);
+      PHRASE_CATS.push({ icon, title: { en, fr }, items: [] });
+    } else {
+      const [ka, en, fr] = line.split("|").map(trim);
+      PHRASE_CATS[PHRASE_CATS.length - 1].items.push({ ka, en, fr });
+    }
+  }
+
+  // Reader-friendly pronunciation, split into syllables: გამარჯობა → ga-mar-djo-ba (FR) / ga-mar-jo-ba (EN)
+  const VOWELS = new Set([..."აეიოუ"]);
+  const PRON = {
+    en: { ა: "a", ბ: "b", გ: "g", დ: "d", ე: "e", ვ: "v", ზ: "z", თ: "t", ი: "i", კ: "k", ლ: "l", მ: "m", ნ: "n", ო: "o", პ: "p", ჟ: "zh", რ: "r", ს: "s", ტ: "t", უ: "oo", ფ: "p", ქ: "k", ღ: "gh", ყ: "q", შ: "sh", ჩ: "ch", ც: "ts", ძ: "dz", წ: "ts", ჭ: "ch", ხ: "kh", ჯ: "j", ჰ: "h" },
+    fr: { ა: "a", ბ: "b", გ: "g", დ: "d", ე: "é", ვ: "v", ზ: "z", თ: "t", ი: "i", კ: "k", ლ: "l", მ: "m", ნ: "n", ო: "o", პ: "p", ჟ: "j", რ: "r", ს: "s", ტ: "t", უ: "ou", ფ: "p", ქ: "k", ღ: "r", ყ: "q", შ: "ch", ჩ: "tch", ც: "ts", ძ: "dz", წ: "ts", ჭ: "tch", ხ: "kh", ჯ: "dj", ჰ: "h" },
+  };
+  // Sounds that don't exist in English/French: shown in colour, explained on tap.
+  const SPECIAL = { ყ: "snd_q", ხ: "snd_kh", ღ: "snd_gh" };
+  function pronounceHtml(text) {
+    const map = PRON[S.lang] || PRON.en;
+    const used = new Set();
+    const html = text.split(/([ა-ჿ]+)/).map((chunk, ci) => {
+      if (ci % 2 === 0) return esc(chunk);
+      return syllables(chunk).map((s) => {
+        const L = [...s];
+        return L.map((c, i) => {
+          const out = S.lang === "fr" && c === "გ" && (L[i + 1] === "ე" || L[i + 1] === "ი") ? "gu" : map[c] || c;
+          if (SPECIAL[c]) { used.add(c); return `<b class="snd">${esc(out)}</b>`; }
+          return esc(out);
+        }).join("");
+      }).join("-");
+    }).join("");
+    return { html, used: [...used] };
+  }
+  const soundLegend = (used) => used.map((c) => `<div class="snd-row"><b class="snd">${esc(PRON[S.lang][c])}</b> ${esc(t(SPECIAL[c]))}</div>`).join("");
+  function syllables(word) {
+    const L = [...word], vi = [];
+    L.forEach((c, i) => { if (VOWELS.has(c)) vi.push(i); });
+    if (vi.length < 2) return [word];
+    const cuts = [];
+    for (let k = 0; k < vi.length - 1; k++) { const a = vi[k], b = vi[k + 1]; cuts.push(b - a - 1 === 0 ? b : b - 1); }
+    const out = []; let start = 0;
+    for (const c of cuts) { out.push(L.slice(start, c).join("")); start = c; }
+    out.push(L.slice(start).join(""));
+    return out;
+  }
+  function pronounce(text) {
+    const map = PRON[S.lang] || PRON.en;
+    return text.replace(/[ა-ჿ]+/g, (w) => syllables(w).map((s) => {
+      const L = [...s];
+      return L.map((c, i) => (S.lang === "fr" && c === "გ" && (L[i + 1] === "ე" || L[i + 1] === "ი") ? "gu" : map[c] || c)).join("");
+    }).join("-"));
+  }
+
+  function Phrasebook() {
+    let i = 0;
+    $app.innerHTML = header() + `
+      <main class="sheet phr">
+        <p class="muted" style="margin:0">${esc(t("phrasesIntro"))}</p>
+        <div class="tips">${t("pronTips")}${soundLegend(Object.keys(SPECIAL))}</div>
+        <div class="phr-tools">
+          <input class="search" type="search" placeholder="${esc(t("searchPh"))}" autocomplete="off" />
+          <button class="btn ghost" data-print>🖨️ ${esc(t("print"))}</button>
+        </div>
+        <nav class="chips">${PHRASE_CATS.map((c, ci) => `<button data-cat="${ci}">${c.icon} ${esc(loc(c.title).replace(/\s*\(.*\)/, ""))}</button>`).join("")}</nav>
+        ${PHRASE_CATS.map((c, ci) => `
+          <section class="phr-sec" id="cat-${ci}">
+            <h3>${c.icon} ${esc(loc(c.title))}</h3>
+            <div class="phr-list">
+              ${c.items.map((p) => `<button class="phr-card" data-p="${i++}" data-search="${esc((p.en + " " + p.fr + " " + p.ka + " " + translit(p.ka)).toLowerCase())}">
+                <span class="phr-mean">${esc(p[S.lang])}</span>
+                <span class="phr-pron">🗣️ ${pronounceHtml(p.ka).html}</span>
+                <span class="ka phr-ka">${esc(p.ka)}</span>
+              </button>`).join("")}
+            </div>
+          </section>`).join("")}
+        <p class="muted phr-empty" hidden>${esc(t("noResults"))}</p>
+      </main>`;
+    bindHeader();
+    const flat = PHRASE_CATS.flatMap((c) => c.items);
+    const search = $app.querySelector(".search");
+    search.oninput = () => {
+      const qy = search.value.trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+      let any = false;
+      $app.querySelectorAll(".phr-sec").forEach((sec) => {
+        let n = 0;
+        sec.querySelectorAll(".phr-card").forEach((c) => {
+          const hit = !qy || c.dataset.search.normalize("NFD").replace(/[̀-ͯ]/g, "").includes(qy);
+          c.hidden = !hit; if (hit) n++;
+        });
+        sec.hidden = n === 0; if (n) any = true;
+      });
+      $app.querySelector(".phr-empty").hidden = any;
+      $app.querySelector(".chips").hidden = !!qy;
+    };
+    $app.onclick = (e) => {
+      const card = e.target.closest("[data-p]");
+      if (card) return showPhrase(flat[+card.dataset.p]);
+      const cat = e.target.closest("[data-cat]");
+      if (cat) return $app.querySelector("#cat-" + cat.dataset.cat).scrollIntoView({ behavior: "smooth", block: "start" });
+      if (e.target.closest("[data-print]")) window.print();
+    };
+  }
+
+  // Full-screen card to show a Georgian speaker.
+  function showPhrase(p) {
+    const pr = pronounceHtml(p.ka);
+    const ov = document.createElement("div");
+    ov.className = "show-big";
+    ov.innerHTML = `
+      <button class="icon-btn show-close" aria-label="${esc(t("close"))}">✕</button>
+      <div class="ka show-ask">გთხოვთ, წაიკითხეთ:</div>
+      <div class="ka show-ka">${esc(p.ka)}</div>
+      <div class="show-pron">🗣️ ${pr.html}</div>
+      <div class="show-mean">${esc(p[S.lang])}</div>
+      ${pr.used.length ? `<div class="show-legend">${soundLegend(pr.used)}</div>` : ""}
+      ${speakBtn(p.ka)}`;
+    document.body.appendChild(ov);
+    speak(p.ka);
+    const close = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = (ev) => { if (ev.key === "Escape") close(); };
+    document.addEventListener("keydown", onKey);
+    ov.onclick = (e) => { const s = e.target.closest("[data-speak]"); if (s) return speak(s.dataset.speak); close(); };
+  }
+
   // ================================================================ boot
+  applyTheme();
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
   window.__kartuli = { WORDS, SENTS, UNITS, GLOSS_MAP, READER, translit }; // for debugging in the console
   render(isAuthed() ? appHome() : Login);

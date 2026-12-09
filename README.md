@@ -1,27 +1,42 @@
 # Kartuli · Learn Georgian
 
-A small Duolingo-style app for learning Georgian. Plain HTML/CSS/JS, no build step, so it runs straight on GitHub Pages.
+A small set of Georgian-learning apps in plain HTML/CSS/JS. There's no build step, so it runs straight on GitHub Pages. Translations are available in **English and French** (switch from the app menu or Settings).
+
+## The apps (menu at the top left)
+- **🔤 Letters**: the alphabet reference, plus a mastery game. You start with 5 letters, and answering a letter right twice in a row masters it (it turns green on the board), which brings a new letter into play. Master all 33 to win. New letters can come in alphabetical or random order, and questions can be letter → sound, sound → letter or mixed.
+- **🎓 Kartulingo**: the Duolingo-style course. It has 40 units and about 120 lessons, with ~600 words and ~270 sentences. Exercises cover new-word cards, multiple choice, matching, typing, spelling with letter tiles, building sentences in both directions, and reading words.
+- **📖 Reader**: short graded texts in the spirit of *Deda Ena*, the 1876 Georgian primer. Tap a word for its transliteration and meaning, and toggle transliteration or translation for the whole text. The texts are original, written for this app.
+
+🔥 = day streak (days in a row with at least one lesson), ⚡ = total XP.
 
 ## Use it
-- Open the site, enter the access code.
-- Progress (XP, streak, completed lessons) is saved in the browser on each device.
-- **Phone:** open the site in Safari/Chrome → Share / ⋮ menu → *Add to Home Screen*. It then opens full-screen like an app and works offline.
+- Open the site and enter the access code. Progress is saved in the browser on each device.
+- **Phone:** open the site in Safari or Chrome → Share / ⋮ menu → *Add to Home Screen*. It then opens full-screen like an app and works offline.
 
 ## Deploy on GitHub Pages
 1. Push this folder to the `main` branch of the GitHub repo.
-2. On GitHub: **Settings → Pages → Build and deployment → Source: Deploy from a branch → `main` / `(root)` → Save**.
-3. After ~1 minute the site is at `https://<username>.github.io/<repo>/`.
+2. On GitHub, go to **Settings → Pages → Build and deployment → Source: Deploy from a branch → `main` / `(root)` → Save**.
+3. After about a minute the site is at `https://<username>.github.io/<repo>/`.
 
 When you change files, bump `VERSION` in `sw.js` so installed phones fetch the new version.
 
+## Adding content
+- Course: `js/course/course-*.js`. Each unit is a text block:
+  ```
+  # Lesson title EN | Lesson title FR | icon
+  ka | english; alternatives | français; alternatives | note EN | note FR
+  > ka sentence | english; alternatives | français; alternatives
+  ```
+  Transliteration is generated automatically. The first translation is the one shown; the others are also accepted as answers.
+- Reader: `js/reader-data.js`. Write one sentence per line (`ka | en | fr`), and add inflected word forms to `GLOSS`.
+- Interface text: `js/i18n.js`.
+- Run `node tools/validate.js` after editing. It checks every line has both translations, that the Georgian text has no stray characters, and that every reader word has a meaning.
+
 ## Files
-- `js/data.js` – alphabet, vocabulary, sentences and the unit/lesson layout. Add content here.
-- `js/app.js` – login gate, home path, lesson engine and exercise types.
-- `css/style.css` – styles (light + dark mode).
-- `sw.js`, `manifest.webmanifest`, `icons/` – installable/offline app support.
+- `js/app.js`: access gate, app menu, the three apps and all exercise types.
+- `js/alphabet.js`: the 33 letters with pronunciation hints.
+- `css/style.css`: styles (light and dark mode).
+- `sw.js`, `manifest.webmanifest`, `icons/`: support for installing the app and using it offline.
 
 ## About the access code
-GitHub Pages only serves static files, so the code check runs in the browser (only a hash of the code is stored). It keeps casual visitors out but isn't real security: anyone who reads the source could get past it. Don't put anything private in this app.
-
-To change the code, compute a new hash in the browser console on the site:
-the `hash()` function in `js/app.js` is applied to `"kartuli:" + code.toLowerCase()`; replace `CODE_HASH` with the result.
+GitHub Pages only serves static files, so the code check runs in the browser (only a hash of the code is stored). It keeps casual visitors out but isn't real security: anyone who reads the source could get past it.

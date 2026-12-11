@@ -15,12 +15,33 @@ Theme: ☀️ Light, 🌙 Dark or Auto, from the app menu or Settings.
 
 ## Use it
 - Open the site and enter the access code. Progress is saved in the browser on each device.
-- **Phone:** open the site in Safari or Chrome → Share / ⋮ menu → *Add to Home Screen*. It then opens full-screen like an app and works offline.
+- **Sync across devices:** ⚙️ Settings → ☁️ **Account & sync**, then sign in with Google or with an email and password. Each person gets their own account. Progress that's already on the device is merged into the account, and it then follows you to every phone or computer you sign in on, live. Signing out clears it from that device; it stays in the account.
+- **Phone:** open the site in Safari or Chrome → Share / ⋮ menu → *Add to Home Screen*. It then opens full-screen like an app and works offline. (In the home-screen app on iPhone, use email and password: Google's pop-up window doesn't work there.)
 
-## Deploy on GitHub Pages
-1. Push this folder to the `main` branch of the GitHub repo.
-2. On GitHub, go to **Settings → Pages → Build and deployment → Source: Deploy from a branch → `main` / `(root)` → Save**.
-3. After about a minute the site is at `https://<username>.github.io/<repo>/`.
+## Online sync with Firebase (one-time setup)
+Accounts and progress are stored in Firebase (free "Spark" plan). Until `js/firebase-config.js` has an `apiKey`, the app runs as before, with progress on each device only.
+
+1. Go to <https://console.firebase.google.com> → **Create a project** (Google Analytics isn't needed).
+2. **Build → Authentication → Get started → Sign-in method**: turn on **Google** and **Email/Password**.
+3. **Authentication → Settings → Authorized domains → Add domain**: `antoinefauville.github.io` (`localhost` is already there).
+4. **Build → Firestore Database → Create database** → *Start in production mode* → choose a location close to you (for example `eur3`).
+5. **Firestore → Rules**: replace everything with the contents of `firestore.rules`, then **Publish**. These rules let each person read and write only their own progress.
+6. **⚙️ Project settings → General → Your apps → `</>` (Web)** → register an app (no need for Firebase Hosting here) → copy the values from `firebaseConfig` into `js/firebase-config.js`.
+7. Commit and push. Done.
+
+How it works: each person's progress is one Firestore document, `users/{uid}`. Merging only ever adds (the best of both copies is kept), so using two devices offline loses nothing. "Reset all progress" also resets the other devices. Theme and the open app stay per device; language, daily goal and the other settings sync.
+
+## Deploy
+**GitHub Pages:** push to `main`. In the repo, **Settings → Pages → Deploy from a branch → `main` / `(root)`**. The site is at `https://<username>.github.io/<repo>/`.
+
+**Firebase Hosting** (optional, gives `https://<project-id>.web.app`). It needs Node.js 20 or newer:
+```
+npm install -g firebase-tools
+firebase login
+firebase use --add          # pick your project
+firebase deploy             # site + Firestore rules
+```
+`firebase.json` serves this folder as-is, with no build step.
 
 When you change files, bump `VERSION` in `sw.js` so installed phones fetch the new version.
 
@@ -41,6 +62,9 @@ When you change files, bump `VERSION` in `sw.js` so installed phones fetch the n
 - `js/alphabet.js`: the 33 letters with pronunciation hints.
 - `css/style.css`: styles (light and dark mode).
 - `sw.js`, `manifest.webmanifest`, `icons/`: support for installing the app and using it offline.
+- `js/firebase-config.js`: your Firebase project's web config (not secret).
+- `js/cloud.js`: sign-in and Firestore access, loaded only when a config is set. The merge logic lives in `js/app.js` (section "online sync").
+- `firebase.json`, `firestore.rules`, `firestore.indexes.json`: Firebase Hosting and database settings.
 
 ## About the access code
-GitHub Pages only serves static files, so the code check runs in the browser (only a hash of the code is stored). It keeps casual visitors out but isn't real security: anyone who reads the source could get past it.
+GitHub Pages only serves static files, so the code check runs in the browser (only a hash of the code is stored). It keeps casual visitors out but isn't real security: anyone who reads the source could get past it. Synced progress is different: Firestore's rules only let a signed-in person read and write their own document.

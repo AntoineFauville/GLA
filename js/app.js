@@ -28,18 +28,28 @@
   const today = () => dayKey(new Date());
   const yesterday = () => { const d = new Date(); d.setDate(d.getDate() - 1); return dayKey(d); };
 
-  const defaults = {
+  // A function, so every fresh state gets its own objects (a shared `done: {}` would leak between resets).
+  // epoch: changes on "reset all progress", so a reset also wins over older copies on other devices.
+  // settingsAt: when the synced settings last changed, so the newest settings win.
+  const fresh = () => ({
     lang: (navigator.language || "").toLowerCase().startsWith("fr") ? "fr" : "en",
     app: "course", done: {}, xp: 0, streak: 0, lastDay: null, dayXp: 0, dayXpDate: null, goal: 30,
     showTr: true, unlockAll: false, words: {}, letters: null, lettersTab: "game", read: {}, readerTr: false, readerTrans: false,
-    theme: "auto",
-  };
+    theme: "auto", epoch: 0, settingsAt: 0,
+  });
   let S = load();
   function load() {
-    try { return Object.assign({}, defaults, JSON.parse(localStorage.getItem(STORE_KEY) || "{}")); }
-    catch { return Object.assign({}, defaults); }
+    try { return Object.assign(fresh(), JSON.parse(localStorage.getItem(STORE_KEY) || "{}")); }
+    catch { return fresh(); }
   }
-  const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(S));
+  const saveLocal = () => localStorage.setItem(STORE_KEY, JSON.stringify(S));
+  function save() {
+    const fp = settingsPrint();
+    if (fp !== lastSettings) { lastSettings = fp; S.settingsAt = Date.now(); }
+    saveLocal();
+    saveGen++;
+    if (cloudUser) schedulePush();
+  }
   const todayXp = () => (S.dayXpDate === today() ? S.dayXp : 0);
   const currentStreak = () => (S.lastDay === today() || S.lastDay === yesterday() ? S.streak : 0);
   const wordStat = (k) => S.words[k] || (S.words[k] = { seen: 0, right: 0, wrong: 0 });
@@ -52,6 +62,161 @@
     S.dayXp += n; S.xp += n;
     save();
     return { goalHit: before < S.goal && S.dayXp >= S.goal };
+  }
+
+  // ================================================================ online sync (Firebase)
+  // S stays in localStorage as before, so the app works offline and without an account.
+  // When signed in, it is also stored in Firestore (one document per person) and merged with
+  // the copy there, so every device ends up with the same progress. Merging only ever adds:
+  // the best of both copies is kept, so nothing is lost when two devices were used offline.
+  const SCRIPT_URL = document.currentScript ? document.currentScript.src : location.href;
+  const CLOUD_CFG = window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey ? window.FIREBASE_CONFIG : null;
+  const SETTING_KEYS = ["lang", "goal", "showTr", "unlockAll", "readerTr", "readerTrans"]; // theme and current app stay per device
+  const PROGRESS_KEYS = ["done", "words", "read", "xp", "streak", "lastDay", "dayXp", "dayXpDate", "letters"];
+  const SYNC_KEYS = ["epoch", "settingsAt", ...SETTING_KEYS, ...PROGRESS_KEYS];
+
+  // JSON with sorted keys, so two equal states always give the same string.
+  const canon = (v) => JSON.stringify(v === undefined ? null : v, (k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, key) => ((o[key] = x[key]), o), {}) : x));
+  const clone = (v) => (v == null ? null : JSON.parse(JSON.stringify(v)));
+  const pickKeys = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k] === undefined ? null : o[k]]));
+  const syncCopy = () => pickKeys(S, SYNC_KEYS);
+  const settingsPrint = () => canon(pickKeys(S, SETTING_KEYS));
+  // Compare tuples left to right: > 0 if a is ahead of b.
+  const cmp = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] > b[i]) return 1; if (a[i] < b[i]) return -1; } return 0; };
+  // Which of two letter games to keep: a newer game (restart) wins, then the one further along.
+  const lettersRank = (g) => [g.started || 0, (g.mastered || []).length, g.answered || 0, canon(g)];
+
+  let lastSettings = settingsPrint();
+  let cloud = null, cloudFailed = false, cloudUser = null;
+  let saveGen = 0, syncedGen = 0, pushTimer = null, pushChain = Promise.resolve();
+  let syncStatus = "", syncTime = null, syncErr = "";
+
+  // The letters game object is replaced in place, so an open game keeps working on the live copy.
+  function setLetters(g) {
+    if (!g || !S.letters) { S.letters = clone(g); return; }
+    for (const k of Object.keys(S.letters)) delete S.letters[k];
+    Object.assign(S.letters, clone(g));
+  }
+
+  // Merge a stored copy `r` into S, in place. Order doesn't matter: merging A into B or B into A
+  // gives the same result, so devices always agree in the end.
+  function mergeIn(r) {
+    r = Object.assign(pickKeys(fresh(), SYNC_KEYS), r);
+    const re = r.epoch || 0, le = S.epoch || 0;
+    if (re > le) {
+      // The other copy was reset after this one: its progress replaces ours.
+      S.epoch = re;
+      for (const k of PROGRESS_KEYS) if (k === "letters") setLetters(r.letters); else S[k] = clone(r[k]);
+    } else if (re === le) {
+      for (const k in r.done || {}) S.done[k] = Math.max(S.done[k] || 0, r.done[k] || 0);
+      for (const k in r.words || {}) {
+        const a = S.words[k] || (S.words[k] = { seen: 0, right: 0, wrong: 0 }), b = r.words[k] || {};
+        for (const f of ["seen", "right", "wrong"]) a[f] = Math.max(a[f] || 0, b[f] || 0);
+      }
+      for (const k in r.read || {}) if (r.read[k]) S.read[k] = true;
+      S.xp = Math.max(S.xp || 0, r.xp || 0);
+      if (cmp([r.lastDay || "", r.streak || 0], [S.lastDay || "", S.streak || 0]) > 0) { S.lastDay = r.lastDay; S.streak = r.streak; }
+      if (cmp([r.dayXpDate || "", r.dayXp || 0], [S.dayXpDate || "", S.dayXp || 0]) > 0) { S.dayXpDate = r.dayXpDate; S.dayXp = r.dayXp; }
+      if (r.letters && (!S.letters || cmp(lettersRank(r.letters), lettersRank(S.letters)) > 0)) setLetters(r.letters);
+    }
+    // Settings: the most recently changed copy wins.
+    if (cmp([r.settingsAt || 0, canon(pickKeys(r, SETTING_KEYS))], [S.settingsAt || 0, settingsPrint()]) > 0) {
+      S.settingsAt = r.settingsAt;
+      for (const k of SETTING_KEYS) S[k] = r[k];
+      lastSettings = settingsPrint();
+    }
+  }
+
+  // Merge a stored JSON copy into S. Returns S's merged JSON (to store) and what changed here.
+  function absorb(remote) {
+    const before = canon(syncCopy()), lettersBefore = canon(S.letters);
+    if (remote) { try { mergeIn(JSON.parse(remote)); } catch (e) { console.warn("Ignoring unreadable online progress", e); } }
+    const out = canon(syncCopy());
+    return { out, changed: out !== before, lettersChanged: canon(S.letters) !== lettersBefore };
+  }
+  function showMerged(changed, lettersChanged) {
+    if (!changed) return;
+    saveLocal();
+    refreshView(lettersChanged);
+  }
+
+  function schedulePush(delay = 2500) {
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(pushNow, delay);
+  }
+  // Sync now: read the online copy, merge both ways, store the result. Resolves when done.
+  function pushNow() {
+    clearTimeout(pushTimer); pushTimer = null;
+    pushChain = pushChain.then(doPush, doPush);
+    return pushChain;
+  }
+  async function doPush() {
+    if (!cloud || !cloudUser) return;
+    const uid = cloudUser.uid, gen = saveGen;
+    let changed = false, lettersChanged = false;
+    setSync("syncing");
+    try {
+      await cloud.sync(uid, (remote) => {
+        if (!cloudUser || cloudUser.uid !== uid) throw new Error("signed out");
+        const r = absorb(remote);
+        changed = changed || r.changed; lettersChanged = lettersChanged || r.lettersChanged;
+        return r.out;
+      });
+      syncedGen = Math.max(syncedGen, gen);
+      setSync("ok");
+    } catch (e) {
+      if (cloudUser && cloudUser.uid === uid) setSync(e.code === "unavailable" || navigator.onLine === false ? "offline" : "error", e);
+    }
+    showMerged(changed, lettersChanged);
+  }
+
+  // Firestore told us the online copy changed (another device, or our own write coming back).
+  function onRemote(uid, remote) {
+    if (!cloudUser || cloudUser.uid !== uid) return;
+    const r = absorb(remote);
+    showMerged(r.changed, r.lettersChanged);
+    if (r.out !== remote) schedulePush(500); // this device has something the online copy lacks
+    else if (saveGen === syncedGen) setSync("ok");
+  }
+  function onUser(u) {
+    const was = cloudUser && cloudUser.uid;
+    cloudUser = u;
+    if (u && u.uid !== was) pushNow();
+    if (!u) setSync("");
+    if (currentViewFn === Account || currentViewFn === Settings) currentView();
+  }
+  function onCloudError(e) {
+    console.warn("Sync", e);
+    setSync("error", e);
+  }
+
+  function setSync(status, e) {
+    syncStatus = status;
+    if (status === "ok") syncTime = new Date();
+    if (e) syncErr = e.code === "permission-denied" ? t("syncBlocked") : e.code || e.message || String(e);
+    const el = document.querySelector(".sync-status");
+    if (el) el.textContent = syncLabel();
+  }
+  function syncLabel() {
+    if (syncStatus === "syncing") return t("syncing");
+    if (syncStatus === "ok") return t("syncedAt", { time: syncTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+    if (syncStatus === "offline") return t("syncOffline");
+    if (syncStatus === "error") return t("syncError", { msg: syncErr });
+    return "";
+  }
+
+  function cloudBoot() {
+    if (!CLOUD_CFG || !location.protocol.startsWith("http")) return;
+    import(new URL("cloud.js", SCRIPT_URL).href)
+      .then((m) => { cloud = m.start(CLOUD_CFG, { onUser, onRemote, onError: onCloudError }); })
+      .catch((e) => { cloudFailed = true; console.warn("Online sync unavailable", e); })
+      .then(() => { if (currentViewFn === Account) currentView(); });
+    window.addEventListener("online", () => { if (cloudUser) schedulePush(500); });
+    document.addEventListener("visibilitychange", () => {
+      if (!cloudUser) return;
+      if (document.visibilityState === "hidden" && pushTimer) pushNow(); // save before the app is closed
+      if (document.visibilityState === "visible" && saveGen !== syncedGen) schedulePush(500);
+    });
   }
 
   // ================================================================ helpers
@@ -204,13 +369,23 @@
     { id: "reader", icon: "📖", name: "appReader", desc: "appReaderDesc" },
     { id: "phrases", icon: "🧳", name: "appPhrases", desc: "appPhrasesDesc" },
   ];
-  let currentView = null;
+  let currentView = null, currentViewFn = null;
   function render(view, ...args) {
     window.scrollTo(0, 0);
     document.onkeydown = null;
     $app.onclick = null;
     currentView = () => view(...args);
+    currentViewFn = view;
     view(...args);
+  }
+  // Progress changed from another device: redraw screens that only display it. Screens in the
+  // middle of an exercise (or with a text box) are left alone, apart from the header counters.
+  function refreshView(lettersChanged) {
+    const v = currentViewFn;
+    if (v === CourseHome || v === ReaderList || v === Settings || (v === LettersApp && (lettersChanged || S.lettersTab === "alpha"))) return currentView();
+    const sx = $app.querySelector(".stat.xp"), ss = $app.querySelector(".stat.streak");
+    if (sx) sx.textContent = "⚡ " + S.xp;
+    if (ss) ss.textContent = "🔥 " + currentStreak();
   }
   const appHome = () => (S.app === "letters" ? LettersApp : S.app === "reader" ? ReaderList : S.app === "phrases" ? Phrasebook : CourseHome);
 
@@ -302,6 +477,8 @@
     $app.innerHTML = `
       <header class="topbar"><button class="icon-btn" data-back>←</button><div class="brand">${esc(t("settings"))}</div><div style="width:38px"></div></header>
       <main class="sheet">
+        ${CLOUD_CFG ? `<button class="settings-row link" data-account><span>☁️ ${esc(t("account"))}</span>
+          <span class="muted acct-who">${esc(cloudUser ? cloudUser.email || cloudUser.name : t("notSignedIn"))} ›</span></button>` : ""}
         <div class="settings-row"><span>${esc(t("language"))}</span>
           <span class="seg">${["en", "fr"].map((l) => `<button data-lang="${l}" class="${S.lang === l ? "on" : ""}">${l === "en" ? "🇬🇧 EN" : "🇫🇷 FR"}</button>`).join("")}</span></div>
         <div class="settings-row"><span>${esc(t("theme"))}</span>${themeSeg()}</div>
@@ -312,10 +489,11 @@
         <div class="settings-row"><span>${esc(t("voice"))}</span><span class="muted">${kaVoice ? esc(kaVoice.name) : esc(t("noVoice"))}</span></div>
         <button class="btn ghost" data-act="logout">${esc(t("logout"))}</button>
         <button class="btn red" data-act="reset">${esc(t("reset"))}</button>
-        <p class="muted" style="font-size:13px;text-align:center">${esc(t("savedLocal"))}</p>
+        <p class="muted" style="font-size:13px;text-align:center">${esc(t(cloudUser ? "savedCloud" : CLOUD_CFG ? "savedLocalSync" : "savedLocal"))}</p>
       </main>`;
     $app.onclick = (e) => {
       if (e.target.closest("[data-back]")) return goHome();
+      if (e.target.closest("[data-account]")) return render(Account);
       const l = e.target.closest("[data-lang]");
       if (l) { S.lang = l.dataset.lang; save(); return Settings(); }
       const th = e.target.closest("[data-theme-set]");
@@ -328,9 +506,86 @@
       if (!a) return;
       if (a.dataset.act === "logout") { localStorage.removeItem(AUTH_KEY); render(Login); }
       if (a.dataset.act === "reset" && confirm(t("resetConfirm"))) {
-        S = Object.assign({}, defaults, { goal: S.goal, showTr: S.showTr, lang: S.lang, app: S.app, theme: S.theme });
+        S = Object.assign(fresh(), pickKeys(S, ["goal", "showTr", "lang", "app", "theme", "settingsAt"]), { epoch: Date.now() });
         save(); toast(esc(t("resetDone"))); goHome();
       }
+    };
+  }
+
+  // ================================================================ account (online sync)
+  const G_LOGO = `<svg class="g-logo" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>`;
+  const AUTH_ERRORS = {
+    "auth/invalid-credential": "err_credentials", "auth/wrong-password": "err_credentials", "auth/user-not-found": "err_credentials", "auth/invalid-login-credentials": "err_credentials",
+    "auth/email-already-in-use": "err_inUse", "auth/weak-password": "err_weak", "auth/invalid-email": "err_email", "auth/missing-email": "err_email",
+    "auth/popup-blocked": "err_popup", "auth/unauthorized-domain": "err_domain", "auth/operation-not-allowed": "err_method",
+    "auth/network-request-failed": "err_network", "auth/too-many-requests": "err_tooMany",
+  };
+  const authError = (e) => (e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request" ? "" : AUTH_ERRORS[e.code] ? t(AUTH_ERRORS[e.code]) : e.message || String(e));
+
+  function Account() {
+    const u = cloudUser;
+    $app.innerHTML = `
+      <header class="topbar"><button class="icon-btn" data-back>←</button><div class="brand">${esc(t("account"))}</div><div style="width:38px"></div></header>
+      <main class="sheet account">
+        <div class="cloud-hero">
+          <div class="cloud-icon">☁️</div>
+          ${u ? `<h2>${esc(t("signedInAs"))}</h2><p><b>${esc(u.email || u.name)}</b></p><p class="muted sync-status">${esc(syncLabel())}</p>`
+              : `<h2>${esc(t("syncTitle"))}</h2><p class="muted">${esc(t("syncIntro"))}</p>`}
+        </div>
+        ${!cloud ? `<p class="muted center">${esc(t(cloudFailed ? "cloudDown" : "cloudLoading"))}</p>` : u ? `
+        <button class="btn ghost" data-syncnow>↻ ${esc(t("syncNow"))}</button>
+        <button class="btn red" data-signout>${esc(t("signOut"))}</button>
+        <p class="muted small center">${esc(t("signOutNote"))}</p>` : `
+        <button class="btn ghost" data-google>${G_LOGO}${esc(t("withGoogle"))}</button>
+        <div class="or">${esc(t("or"))}</div>
+        <form class="auth-form">
+          <input type="email" name="email" autocomplete="username" placeholder="${esc(t("email"))}" required />
+          <input type="password" name="pw" autocomplete="current-password" placeholder="${esc(t("password"))}" minlength="6" required />
+          <div class="err" role="alert"></div>
+          <button class="btn" type="submit">${esc(t("signIn"))}</button>
+          <button class="btn ghost" type="button" data-signup>${esc(t("createAccount"))}</button>
+          <button class="linkish" type="button" data-forgot>${esc(t("forgotPw"))}</button>
+        </form>`}
+      </main>`;
+    const main = $app.querySelector(".account"), form = main.querySelector(".auth-form"), err = main.querySelector(".err");
+    const busy = (on) => main.querySelectorAll("button, input").forEach((b) => (b.disabled = on));
+    const fail = (e) => {
+      busy(false);
+      const msg = authError(e);
+      if (msg && err) err.textContent = msg; else if (msg) toast(esc(msg), 4000);
+    };
+    const attempt = (p) => {
+      busy(true);
+      if (err) err.textContent = "";
+      p.then(() => toast(esc(t("signedInToast")), 3000), fail);
+    };
+    // stopPropagation: otherwise the click reaches the Settings screen's handler too, which would go home.
+    $app.querySelector("[data-back]").onclick = (e) => { e.stopPropagation(); render(Settings); };
+    if (form) {
+      const email = () => form.email.value.trim();
+      main.querySelector("[data-google]").onclick = () => attempt(cloud.google());
+      form.onsubmit = (e) => { e.preventDefault(); attempt(cloud.signIn(email(), form.pw.value)); };
+      main.querySelector("[data-signup]").onclick = () => { if (form.reportValidity()) attempt(cloud.signUp(email(), form.pw.value)); };
+      main.querySelector("[data-forgot]").onclick = () => {
+        if (!email()) { err.textContent = t("needEmail"); return form.email.focus(); }
+        busy(true);
+        cloud.resetPassword(email(), S.lang).then(() => { busy(false); err.textContent = ""; toast(esc(t("resetSent", { email: email() })), 5000); }, fail);
+      };
+    }
+    const syncBtn = main.querySelector("[data-syncnow]");
+    if (syncBtn) syncBtn.onclick = () => pushNow();
+    const outBtn = main.querySelector("[data-signout]");
+    if (outBtn) outBtn.onclick = async () => {
+      busy(true);
+      await pushNow();
+      if (saveGen !== syncedGen && !confirm(t("signOutUnsynced"))) return busy(false);
+      try { await cloud.signOut(); } catch (e) { return fail(e); }
+      // The progress now lives in the account: start this device fresh, keeping its settings.
+      S = Object.assign(fresh(), pickKeys(S, [...SETTING_KEYS, "settingsAt", "theme", "app", "lettersTab"]));
+      lastSettings = settingsPrint();
+      saveLocal();
+      toast(esc(t("signedOut")));
+      render(Settings);
     };
   }
 
@@ -865,7 +1120,7 @@
   const LETTERS_ALL = ALPHABET.map((l) => l.ka);
   function newLetterGame(order = "alpha", dir = "mixed") {
     const pool = order === "alpha" ? LETTERS_ALL.slice(0, 5) : pick(LETTERS_ALL, 5);
-    return { order, dir, pool, score: {}, mastered: [], won: false, last: null, answered: 0, correct: 0 };
+    return { order, dir, pool, score: {}, mastered: [], won: false, last: null, answered: 0, correct: 0, started: Date.now() };
   }
   const G = () => S.letters || (S.letters = newLetterGame());
 
@@ -1293,4 +1548,5 @@
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
   window.__kartuli = { WORDS, SENTS, UNITS, GLOSS_MAP, READER, translit }; // for debugging in the console
   render(isAuthed() ? appHome() : Login);
+  cloudBoot();
 })();
